@@ -1,0 +1,259 @@
+% PHYS 449 final report. Build from this folder with pdflatex, run twice so that
+% citations and cross-references resolve. Figures are in figures/.
+
+\documentclass[final]{article}  % [final] is passed on to neurips_2024: camera-ready layout
+
+% Numbered citations; must be set before neurips_2024 loads natbib
+\PassOptionsToPackage{numbers, compress}{natbib}
+
+\usepackage{neurips_2024}
+
+% The style sets \flushbottom, which stretches the space around headings to make
+% every page the same height; leave any spare space at the bottom of the page instead
+\raggedbottom
+
+% Wider text block than the NeurIPS default
+\AtBeginDocument{%
+  \newgeometry{%
+    textwidth=6.0in,%
+    textheight=9in,%
+    top=1in,%
+    headheight=12pt,%
+    headsep=25pt,%
+    footskip=30pt%
+  }%
+}
+
+\usepackage{courier}         % Courier for \texttt
+\usepackage{float}           % [H] placement for tables
+\usepackage[utf8]{inputenc}  % allow utf-8 input
+\usepackage[T1]{fontenc}     % use 8-bit T1 fonts
+\usepackage{hyperref}        % hyperlinks
+\usepackage{url}             % simple URL typesetting
+\usepackage{booktabs}        % professional-quality tables
+\usepackage{amsfonts}        % blackboard math symbols
+\usepackage{microtype}       % microtypography
+\usepackage{xcolor}          % colors
+\usepackage{graphicx}        % figures
+
+\title{Generative Modeling of 2D Ising Thermodynamics: A Comparative Analysis of RBM and RNN Architectures with Varying Hidden Unit Capacities}
+
+\author{%
+  Ryan Lam\\
+  Department of Physics and Astronomy\\
+  University of Waterloo
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+We explore how well generative neural networks learn the statistical mechanics of the two-dimensional Ising model across its phase transition. We train Restricted Boltzmann Machines (RBMs) and autoregressive recurrent neural networks (RNNs) with 8, 16 and 32 hidden units on Monte Carlo samples of a $16 \times 16$ lattice at 48 temperatures, and compare the energy and specific heat of their samples with those of the training data. The RBMs reproduce the ordered phase but generate configurations with too little nearest-neighbour correlation at higher temperatures: at $T=3.5$ their energy per spin is 40--74\% too high, and their specific heat peaks are 1.5 to 3.2 times too large and shifted below the critical temperature. The RNNs have a five to six times smaller energy error with fewer parameters and locate the specific heat peak correctly, but overestimate its height by 16--23\%. Their largest errors occur at isolated temperatures where a model fails to reproduce the correlation between vertically adjacent spins, which are 16 steps apart in the RNN's reading order. RBMs are cheaper, training about seven times faster, while RNNs trade training time for much higher fidelity. We interpret these differences in terms of tractability, the low-rank couplings of small RBMs, and the memory demands of autoregressive generation.
+\end{abstract}
+
+\section{Introduction}
+
+Generative modeling has emerged as one of the most promising approaches for learning and approximating data distributions in machine learning and computational physics. The field has evolved from classical statistical methods to sophisticated neural network-based approaches capable of capturing intricate patterns in high-dimensional data. In this paper, we explore the efficacy of two neural network architectures, Restricted Boltzmann Machines (RBM) and Recurrent Neural Networks (RNN), in learning and generating samples from the two-dimensional Ising model across a temperature range spanning the paramagnetic and ferromagnetic phases ($T=1$ to $T=3.5$).
+
+The Restricted Boltzmann Machine (RBM) represents a foundational energy-based generative model in machine learning. Based on Smolensky's Harmonium architecture~\cite{smolensky1986}, RBMs gained prominence through Hinton's contrastive divergence algorithm~\cite{hinton2002}, which made them efficient to train, and through their use as building blocks of deep belief networks~\cite{hinton2006}. RBMs are stochastic neural networks consisting of visible and hidden units connected in a bipartite graph structure with no intra-layer connections. They learn through contrastive divergence, an approximation to maximum likelihood estimation that minimizes the Kullback-Leibler divergence between the model distribution and the data distribution. The probability of a visible configuration follows a Boltzmann distribution where the energy function directly parallels physical spin Hamiltonians, making RBMs particularly well-suited for modeling systems like the Ising model~\cite{torlai2016}. The hidden units capture higher-order correlations, enabling RBMs to represent complex multimodal distributions that emerge near critical points in statistical mechanical systems.
+
+In contrast to the stochastic, energy-based approach of RBMs, Recurrent Neural Networks (RNNs) provide an autoregressive framework for generative modeling through sequential processing of data. RNNs maintain an internal hidden state using recurrent connections that capture spatial dependencies by decomposing the joint probability distribution of spin configurations into a product of conditional probabilities for individual spins~\cite{hibat2020}. This autoregressive structure enables RNNs to model complex conditional distributions $P(s_i|s_1,...,s_{i-1})$ that effectively capture long-range correlations and critical behavior, even as correlation lengths diverge near phase transitions. Modern gated RNN architectures~\cite{hochreiter1997, cho2014} overcome vanishing gradient problems to learn intricate spatial patterns across the entire lattice, making them highly effective for sampling the vast configuration space of spin systems by sequentially generating each spin conditioned on previously sampled states.
+
+In this paper, we provide a comparative analysis of these two architectures. By training models with varying hidden unit capacities (network widths) across 48 temperatures ranging from the ordered phase ($T=1$) through the critical temperature ($T_c \approx 2.269$~\cite{onsager1944}) to the disordered phase ($T=3.5$), we evaluate their capacity to capture the statistical properties of the 2D Ising model. This analysis allows us to assess how each architecture adapts to varying correlation lengths and phase transitions, providing insights into the relative strengths of energy-based versus autoregressive approaches for generative modeling in statistical physics.
+
+\section{Methodology}
+
+In this section, we outline the computational methodology used to generate training data and train our generative models. Our approach involves three main components: (1) Monte Carlo sampling of the two-dimensional Ising model across a temperature range, (2) architecture and training for Restricted Boltzmann Machines, and (3) architecture and training for Recurrent Neural Networks. Table~\ref{tab:hyper} lists the settings and computational cost of every stage.
+
+\begin{table}[H]
+  \caption{Training data, model hyperparameters and computational cost. The same settings were used at every temperature; values separated by slashes are for $n_{hidden} = 8$ / 16 / 32. Times are wall-clock per model (h:mm), with the 48 temperatures run in parallel on an AMD EPYC 9254 (24 cores, 48 threads).}
+  \label{tab:hyper}
+  \centering
+  \small
+  \begin{tabular}{lll}
+    \toprule
+    \multicolumn{3}{l}{\textbf{Training data} (Metropolis Monte Carlo)} \\
+    Lattice & \multicolumn{2}{l}{$16 \times 16$ spins, periodic boundaries, $J = 1$} \\
+    Temperatures & \multicolumn{2}{l}{48, evenly spaced in $[1.0, 3.5]$} \\
+    Samples per temperature & \multicolumn{2}{l}{10,000, each the final state of an independent run of 10,000 sweeps} \\
+    \midrule
+    \textbf{Models} & \textbf{RBM} & \textbf{RNN (GRU)} \\
+    Input & 256 visible units & 256-step sequence, one spin per step \\
+    Hidden units & 8 / 16 / 32 & 8 / 16 / 32 \\
+    Parameters & 2,312 / 4,368 / 8,480 & 273 / 929 / 3,393 \\
+    Training & CD-5, gradient summed over minibatch & Adam, binary cross-entropy \\
+    Learning rate & 0.001 & 0.001 \\
+    Batch size & 50 & 50 \\
+    Epochs & 1000 & 1000 \\
+    Sampling & 10,000 Gibbs steps per sample & autoregressive, one pass per sample \\
+    Samples per temperature & 10,000 (100 chains at a time) & 10,000 (100 at a time) \\
+    Training time & 0:25 / 0:30 / 0:30 & 3:00 / 3:20 / 3:45 \\
+    Generation time & 0:43 / 0:47 / 4:20 & 1:20 / 1:20 / 2:45 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Monte Carlo sampling of the two-dimensional Ising model}
+
+We generate training data through Monte Carlo simulations of the two-dimensional Ising model on a $16 \times 16$ square lattice with periodic boundary conditions. The system is governed by the Hamiltonian,
+
+\[ H = -J \sum_{\langle i,j \rangle} s_i s_j \]
+
+where $s=\pm1$ are Ising spins, $J=1$ sets the energy scale, and the sum runs over nearest-neighbor pairs. To sample the equilibrium distribution, we use Markov Chain Monte Carlo (MCMC) with the Metropolis-Hastings algorithm~\cite{metropolis1953}, incorporating single-spin flip updates and an acceptance probability determined by the Metropolis criterion, $\min(1, e^{-\Delta E/T})$.
+
+We selected 48 temperatures uniformly distributed in the interval $T \in [1.0, 3.5]$, covering the ordered ferromagnetic phase, the critical point ($T_c \approx 2.269$), and the disordered paramagnetic phase. We generate 10,000 independent samples for each temperature and for each sample, we initialized a fresh random lattice configuration and evolve it for 10,000 sweeps to ensure thermalization. The final configuration of each run was saved as a training sample. All dataset values shown in the figures (black curves) are computed from these 10,000 final configurations in exactly the same way as for the generated samples: the mean energy per spin $\langle E \rangle / N$ and the specific heat per spin $C/N = (\langle E^2 \rangle - \langle E \rangle^2)/(N T^2)$, with $k_B = 1$. Error bars on the energy are the standard error of the mean over the 10,000 samples. The simulation also recorded the energy and specific heat averaged over each run's trajectory, but these averages include the initial relaxation from the random start (at $T=1$ the trajectory value of $C/N$ is 0.47, against 0.025 from the final configurations), so we do not use them.
+
+The choice of 48 temperature points was based on our computational resources: an AMD EPYC 9254 24-Core Processor with 48 threads. We implemented parallelized sampling using Python's multiprocessing library, assigning one temperature point to each available thread. This parallelization maximized computational efficiency, with each process independently generating configurations at its assigned temperature.
+
+\subsection{Architecture and Training for Restricted Boltzmann Machines}
+
+For each of the 48 temperature points, we trained separate Restricted Boltzmann Machines using the datasets generated through Monte Carlo sampling. The RBM architecture consists of 256 visible units (corresponding to the $16 \times 16$ spin lattice) and varying numbers of hidden units to evaluate model capacity trade-offs. Specifically, we train three configurations per temperature point, with $n_{hidden} \in \{8, 16, 32\}$ hidden units and the other hyperparameters fixed (Table~\ref{tab:hyper}), using contrastive divergence with $k=5$ Gibbs steps (CD-5)~\cite{hinton2002}. The RBM implementation follows the standard energy-based formulation where Ising spins ($\pm 1$) are converted to binary values $(\{0,1\})$ using $(s+1)/2$ during training, and the joint probability distribution is modeled through an energy function parameterized by weights and biases.
+
+These hyperparameters were fixed across all temperatures and widths rather than tuned. The weight update sums the gradient over the 50 samples of a minibatch instead of averaging it, so $\eta = 0.001$ corresponds to a step of 0.05 on the per-sample average gradient. CD-5 was used instead of CD-1 because a longer Gibbs chain gives a less biased gradient estimate, which matters most near $T_c$, where the distribution is broadest. The 1000 epochs are a fixed budget: reconstruction error was printed every 50 epochs to monitor progress, but a fixed budget cannot guarantee that every model, particularly near $T_c$, has converged. The hidden unit configurations represent a systematic exploration of model capacity relative to the visible layer size: 8 hidden units provide a highly compressed representation, 16 units offer moderate capacity, and 32 units approach a more expressive but computationally expensive model.
+
+As Table~\ref{tab:hyper} shows, RBM training time barely changed between 8 and 32 hidden units (25 to 30 minutes), even though the weight matrix grows fourfold. At these sizes the cost is therefore dominated by work that does not grow with $n_{hidden}$, such as drawing random numbers for the 256 visible units at every Gibbs step, the reconstruction-error pass over all 10,000 samples after each epoch, and per-minibatch Python overhead, rather than by the matrix products with the hidden layer.
+
+After training, we generated 10,000 samples from each trained RBM by block Gibbs sampling. Each sample comes from its own chain: the visible units are initialized at random, the chain is run for 10,000 Gibbs steps, and only its final visible state is kept, so the 10,000 samples are independent of one another. Chains were run 100 at a time. The chain length was chosen so that the samples forget their random initialization; a shorter chain might retain memory of it rather than reflecting the equilibrium distribution defined by the model parameters, and this risk is largest near $T_c$, where mixing is slowest.
+
+Generation took longer than training at every width (Table~\ref{tab:hyper}), because each of the 10,000 samples requires its own 10,000-step chain. The time was nearly unchanged from 8 to 16 hidden units (43 to 47 minutes) but rose to 4 h 20 min at 32 hidden units. That 5.5-fold jump is far larger than the twofold increase in hidden-layer arithmetic, so it more likely reflects an implementation effect, such as contention between the 48 processes running in parallel, than an intrinsic cost of the RBM. The general point stands: CD-$k$ makes training cheap, but drawing samples from a trained RBM still requires long Markov chains.
+
+\subsection{Architecture and Training for Recurrent Neural Networks}
+
+Like the RBM experiments, we trained 48 distinct Recurrent Neural Networks, one for each temperature point. We implemented the RNN using Gated Recurrent Units (GRUs)~\cite{cho2014}, a computationally efficient variant of the LSTM architecture~\cite{hochreiter1997} that overcomes vanishing gradient problems while effectively capturing long-range dependencies with fewer parameters than full LSTMs. The architecture processes spins sequentially: given spins $s_0 , ..., s_{i-1}$, it predicts the probability distribution for $s_i$. Similar to the RBM approach, we explored three model capacities by varying the hidden state dimension $n_{hidden} \in \{8, 16, 32\}$. The network input size was set to 1 (processing a single spin at a time), and the output was a scalar probability activated by a sigmoid function. Training used the Adam optimizer with the settings in Table~\ref{tab:hyper}.
+
+The GRU architecture was selected over vanilla RNNs due to its superior ability to model long-range dependencies through gating mechanisms, which matters near $T_c$, where the correlation length grows to the size of the $16 \times 16$ lattice. Before training, Ising spins ($\pm 1$) were converted to binary values ($\{0, 1\}$) values using $(s+1)/2$, and input sequences were precomputed as $[0, s_0, s_1, ..., s_{254}]$ with corresponding targets $[s_0, s_1, ..., s_{255}]$ to optimize the autoregressive training process. Given our computational resources, the batch size of 50 balances gradient estimation quality with memory constraints. The learning rate of 0.001 is a common default for Adam; as for the RBM, the hyperparameters were fixed rather than tuned. Binary cross-entropy loss was used to model the conditional probability $P(s_i | s_{<i})$ and \texttt{torch.set\_num\_threads(1)} was set to prevent resource contention during parallel execution across temperature points.
+
+Training an RNN took about seven times longer than training an RBM of the same width (Table~\ref{tab:hyper}): 3 h to 3 h 45 min per model. Both the forward pass and backpropagation through time (BPTT) must step through all $N=256$ spins in order, so the work cannot be parallelized along the sequence. Training time grew only weakly with width, by 11\% from 8 to 16 hidden units and by 12\% from 16 to 32, even though the recurrent weight matrix grows quadratically with $n_{hidden}$. At these small widths the cost is set by the 256 sequential steps per sequence, not by the arithmetic within each step.
+
+For sampling, the RNN generates configurations autoregressively. Starting with a zero-initialized start token, the network predicts the probability of the first spin, samples a value (0 or 1), feeds this value back into the network to update the hidden state, and proceeds to the next site. This process is repeated 256 times to generate a single valid lattice configuration. Unlike RBMs, generation requires no burn-in period since each sample is independently generated from the learned conditional distributions. The absence of Markov chain dependencies eliminates concerns about mixing times near critical temperatures, though the sequential nature imposes its own computational constraints. To manage memory usage, generation was performed in batches of 100 samples.
+
+Despite the lack of burn-in, the generation process remains computationally demanding due to its sequential nature. Generating 10,000 samples took between 1 h 20 min and 2 h 45 min (Table~\ref{tab:hyper}). The 32-hidden-unit RNN is faster to sample from than the equivalent RBM (2 h 45 min against 4 h 20 min), but the smaller RNNs are slower than their RBM counterparts (1 h 20 min against 43 and 47 min). Sampling speed therefore does not favour either architecture across the board: an RNN sample needs only 256 sequential steps, against 10,000 Gibbs steps for an RBM sample, but each GRU step is more expensive, and which effect dominates depends on the width.
+
+\section{Results}
+
+Table~\ref{tab:accuracy} summarizes the accuracy of every model, and Figures~\ref{fig:rbm}--\ref{fig:compare} show the full temperature dependence. All observables are per spin and are computed from 10,000 samples per temperature, in the same way for the dataset and for the models.
+
+\begin{table}[htbp]
+  \caption{Accuracy of each model against the Monte Carlo dataset over the 48 temperatures: mean absolute error in the energy per spin (over all temperatures and over $T>2.6$), the largest error and where it occurs, and the height and position of the specific heat peak. Parameter counts are read from the saved weights.}
+  \label{tab:accuracy}
+  \centering
+  \small
+  \begin{tabular}{llrcccc}
+    \toprule
+    Model & $n_{hidden}$ & Params & MAE $E/N$ & MAE $E/N$ ($T>2.6$) & Max error $E/N$ ($T$) & Peak $C/N$ ($T$) \\
+    \midrule
+    Dataset & -- & -- & -- & -- & -- & 1.56 (2.33) \\
+    RBM & 8  & 2,312 & 0.267 & 0.519 & 0.55 (2.92) & 5.05 (2.22) \\
+    RBM & 16 & 4,368 & 0.193 & 0.398 & 0.42 (2.92) & 2.72 (2.22) \\
+    RBM & 32 & 8,480 & 0.127 & 0.261 & 0.28 (3.18) & 2.32 (2.17) \\
+    RNN & 8  & 273   & 0.051 & 0.099 & 0.20 (2.97) & 1.92 (2.28) \\
+    RNN & 16 & 929   & 0.031 & 0.042 & 0.42 (2.60) & 1.89 (2.33) \\
+    RNN & 32 & 3,393 & 0.023 & 0.043 & 0.06 (2.70) & 1.81 (2.33) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{RBM Performance Analysis}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{figures/rbm.png}
+  \caption{Comparison of the average energy (left) and specific heat (right) generated with the RBM with the values computed from the Monte Carlo dataset (black) for a 2-dimensional $16 \times 16$ Ising system; both quantities are per spin. We show the results for RBMs with hidden nodes $n_{hidden}=8$ (orange), $n_{hidden}=16$ (green), and $n_{hidden}=32$ (red).}
+  \label{fig:rbm}
+\end{figure}
+
+The accuracy of the RBMs depends strongly on both temperature and width (Figure~\ref{fig:rbm} and Table~\ref{tab:accuracy}). In the ordered phase ($T < 1.5$), all three widths reproduce the dataset energy to within 0.016 per spin. At higher temperatures the error grows, and the RBM energy lies above the data at all but one of the 144 combinations of temperature and width. At $T=3.5$ the energy per spin is $-0.17$, $-0.27$ and $-0.39$ for 8, 16 and 32 hidden units, against $-0.66$ in the data. The generated samples therefore have far weaker nearest-neighbour correlations than the true paramagnetic configurations: for $n_{hidden}=32$ at $T=3.5$, neighbouring spins have $\langle s_i s_j \rangle = 0.20$, against 0.33 in the data. Going from 8 to 32 hidden units shrinks the energy gap at $T=3.5$ by 45\%, but the gap remains large.
+
+This pattern follows from how an RBM represents correlations. Summing out the hidden units and expanding to second order in the visible spins gives effective pairwise couplings that are a sum of $n_{hidden}$ rank-one terms, one per hidden unit, so the coupling matrix has rank at most $n_{hidden}$. In the ordered phase the correlations are dominated by one collective mode, the overall alignment of the lattice, which a few hidden units capture easily. In the paramagnetic phase the correlations are short-ranged: each spin is correlated mainly with its four neighbours, and reproducing this local structure on all 256 sites requires a high-rank coupling matrix that 8 to 32 hidden units cannot provide. In the language of Jaynes' maximum-entropy reasoning~\cite{jaynes1957}, a model that cannot encode all of the nearest-neighbour constraints falls back on a less structured, higher-entropy distribution, which is what the too-high energies show.
+
+The specific heat (Figure~\ref{fig:rbm}, right) shows the same limitation in another form. The RBM peaks are 1.5 to 3.2 times higher than the dataset's and lie at $T=2.17$--$2.22$, below both $T_c \approx 2.269$ and the dataset's finite-size peak at $T=2.33$; just above the transition ($2.38 \le T \le 2.44$) the RBM specific heat falls below the data. Since the specific heat is computed from the variance of the sampled energies, a high peak signals an overly broad energy distribution rather than a sharper transition. The energy histograms confirm this. At $T=2.22$, 20\% of the samples from the 8-hidden-unit RBM have $E/N > -1.0$, against 0.2\% of the dataset. At $T=2.17$, where 7.1\% of its samples are in this range (dataset: 0.1\%), every one of them is still magnetized ($|m| > 0.5$): these are not disordered configurations but magnetized ones with far more broken bonds than almost any dataset configuration. The frozen samples cannot tell whether this high-energy tail belongs to the trained models or comes from Gibbs chains, started from random noise, that had not relaxed after 10,000 steps; near the transition, where mixing is slowest, both are plausible. The broad distributions also make the RBM curves irregular near the transition. For $n_{hidden}=16$, the energy error doubles from 0.11 per spin at $T=2.06$ to 0.22 at $T=2.12$ and falls back to 0.16 at $T=2.17$, and for $n_{hidden}=8$ and 32 the energy decreases between two neighbouring temperatures, which an equilibrium energy cannot do.
+
+\subsection{RNN Performance Analysis}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{figures/rnn.png}
+  \caption{Comparison of the average energy (left) and specific heat (right) generated with the RNN with the values computed from the Monte Carlo dataset (black) for a 2-dimensional $16 \times 16$ Ising system; both quantities are per spin. We show the results for RNNs with hidden nodes $n_{hidden}=8$ (orange), $n_{hidden}=16$ (green), and $n_{hidden}=32$ (red).}
+  \label{fig:rnn}
+\end{figure}
+
+The RNNs are far more accurate (Figure~\ref{fig:rnn} and Table~\ref{tab:accuracy}). Their mean absolute energy error over the 48 temperatures is 0.051, 0.031 and 0.023 per spin for 8, 16 and 32 hidden units, five to six times smaller than for the RBM of the same width, and at most 0.002 per spin in the ordered phase ($T < 1.5$). The remaining error is a systematic bias rather than noise: the RNN energy lies above the data at 43 to 47 of the 48 temperatures, and the gap grows with temperature, reaching 0.10 per spin (15\%) at $T=3.5$ for $n_{hidden}=8$ and about 0.04 (6\%) for 16 and 32 hidden units. Like the RBMs, the RNNs under-represent short-range correlations in the disordered phase, but by a much smaller margin. Their advantage comes from tractability: the autoregressive factorization gives an exact, normalized likelihood, so training maximizes it directly instead of following the truncated-chain gradient estimate of CD-$k$.
+
+The RNN reads the lattice row by row, so a spin's left neighbour is the previous step in the sequence, but the spin above it is 16 steps back. Splitting the nearest-neighbour correlation by direction shows that this is where the RNNs fall short. In the dataset the horizontal and vertical correlations are equal at every temperature, and the RBMs, which have no ordering, preserve that symmetry. The RNNs do not: above $T=2.3$, the vertical correlation of the 8-hidden-unit RNN is on average 0.079 below the data, against 0.017 for the horizontal one, which accounts for most of its high-temperature bias. The wider RNNs show the same asymmetry on a smaller scale, with vertical deficits of 0.041 and 0.025 for 16 and 32 hidden units, against 0.017 and 0.016 horizontally.
+
+The same mechanism explains most of the isolated outliers in Figure~\ref{fig:rnn}. They cannot come from a sampling chain becoming trapped, since RNN samples are drawn independently, with no Markov chain. At $T=2.60$ the 16-hidden-unit model has the largest error of any RNN, 0.42 per spin, and a specific heat nearly twice the data's. Its horizontal correlation is nearly right (0.47 against 0.52), but its vertical correlation collapses to 0.15: the model has effectively lost the information about the previous row. The 8-hidden-unit model at $T=2.97$ shows the same pattern (horizontal 0.39, vertical 0.24, data 0.42). The outlier of the 32-hidden-unit model at $T=1.75$ is different. Its mean energy is nearly right (an error of 0.05 per spin), but 4.8\% of its samples have $|m| \le 0.5$, against none in the dataset, which more than doubles the specific heat (0.93 against 0.38). These samples contain large domains of opposite sign, and the weaker vertical correlation (0.90 against 0.94) shows that the domain walls run mostly along rows. This is consistent with exposure bias in autoregressive models: the network is trained only on correct prefixes (teacher forcing), so after sampling a wrong spin at the start of a row it has never learned to recover, and the error propagates through the rest of the lattice. Because each temperature has a single trained model, we cannot tell whether these outliers would recur with a different random initialization.
+
+The RNNs locate the specific heat peak correctly ($T=2.28$--$2.33$, against 2.33 in the data) but overestimate its height by 23\%, 21\% and 16\% for 8, 16 and 32 hidden units, with the excess spread over $2.0 \le T \le 2.44$. Their energy distributions near the transition are therefore somewhat too broad, though far less so than the RBMs'. No RNN reproduces the critical fluctuations exactly, and on a $16 \times 16$ lattice the correlation length cannot exceed the system size, so these results do not probe a diverging correlation length.
+
+\subsection{Comparative Analysis of RBM and RNN Approaches}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{figures/compare.png}
+  \caption{(top) comparative plots for average energy between the RBM (blue) and the RNN (red) across varying hidden units $n_{hidden}$. (bottom) comparative plots for specific heat between the RBM (blue) and the RNN (red) across varying hidden units $n_{hidden}$. (left) $n_{hidden}=8$, (center) $n_{hidden}=16$, (right) $n_{hidden}=32$. The dataset is shown in black; both quantities are per spin.}
+  \label{fig:compare}
+\end{figure}
+
+Figure~\ref{fig:compare} compares the two architectures at equal width. At every width the RNN is, on average, closer to the dataset in both energy and specific heat, and the gap is largest in the disordered phase, where the RBM's mean energy error is 5 to 10 times the RNN's (Table~\ref{tab:accuracy}). Comparing at equal width understates the RNN's advantage. An RBM needs a weight for every pair of visible and hidden units, so its size grows with the number of spins, while a GRU's parameters do not depend on the sequence length. The RNNs therefore have far fewer parameters than the RBMs of the same width: 273 against 2,312 at $n_{hidden}=8$, and 3,393 against 8,480 at 32. The 8-hidden-unit RNN, with 273 parameters, is more accurate in energy than the 32-hidden-unit RBM, with 8,480.
+
+The training objectives explain much of this difference. CD-$k$ estimates the gradient of the RBM's log-likelihood from Gibbs chains that start at the data and are truncated after $k$ steps, which biases the gradient; the RBM's partition function is intractable, so the likelihood itself is never evaluated. The RNN's autoregressive factorization makes the likelihood exact and normalized, so training minimizes the exact negative log-likelihood of the data, as a language model does for text. This does not make the learned conditional probabilities exact: they are still limited by the network's capacity and by optimization, as the RNN's high-temperature bias and outliers show.
+
+Representability differs too. In an RBM every correlation between visible spins is mediated by a single hidden layer, and with few hidden units the effective couplings are low-rank, which suits the collective order below $T_c$ but not the local correlations above it. The RNN builds its state one spin at a time, so in principle the distribution of spin $i$ can depend on all earlier spins through up to 255 nonlinear updates. In practice, the vertical-correlation failures show where this breaks down: the spin directly above is 16 steps back in the RNN's one-dimensional ordering, and a small hidden state must carry an entire row. Hassabis has conjectured~\cite{hassabis2024} that any pattern that can be generated or found in nature can be efficiently discovered and modelled by a classical learning algorithm. Our results are consistent with this for the Ising model, in that a GRU with a few hundred to a few thousand parameters learns each temperature's distribution well from samples alone, but they also show that the architecture, and even the order in which spins are generated, determines how efficiently that happens.
+
+In bias--variance terms, the RBMs have high bias, with large errors of the same sign at every temperature above $T \approx 2$, and they are not low-variance either, since their curves are irregular near the transition. The RNNs have much lower bias, and their worst errors are concentrated at a few temperatures where a single model has missed part of the correlation structure. Ergodicity enters differently in the two cases. RBM samples come from Gibbs chains, so near the transition, where mixing is slow, they may reflect chains that had not relaxed after 10,000 steps. RNN ancestral sampling draws each configuration independently and exactly from the model's distribution, so there is no mixing time, and its errors are errors of the learned distribution itself. Two limitations apply to both architectures: each temperature has a single trained model, and all 48 models of a given width were trained from the same random-number stream, because the parallel worker processes inherit one random state. We therefore cannot measure run-to-run variance, and the errors at different temperatures are not statistically independent.
+
+The computational costs (Table~\ref{tab:hyper}) show a trade-off rather than a clear winner. An RBM trains in 25 to 30 minutes but needs long Gibbs chains to generate samples (43 minutes to 4 h 20 min). An RNN takes 3 h to 3 h 45 min to train, limited by sequential backpropagation through time, and 1 h 20 min to 2 h 45 min to generate. RNN generation is stochastic, like the RBM's, but needs no burn-in, so its cost is fixed in advance. Counting training and generation together, the RBM is cheaper at every width: 1 h 8 min against 4 h 20 min at $n_{hidden}=8$, 1 h 17 min against 4 h 40 min at 16, and 4 h 50 min against 6 h 30 min at 32. The RNN's extra cost buys much higher accuracy with fewer parameters. In keeping with the no-free-lunch principle, neither architecture is best on every criterion: RBMs suit quick, approximate modelling, especially of the ordered phase, while RNNs are the better choice when accurate samples near the transition matter.
+
+\section{Conclusions}
+
+In this work we compared Restricted Boltzmann Machines and autoregressive recurrent neural networks as generative models of the two-dimensional Ising model, training $48 \times 3 = 144$ models of each architecture across the phase diagram.
+
+The RBMs reproduce the ordered phase but systematically under-represent short-range correlations at higher temperatures, with energies 40--74\% too high at $T=3.5$ and specific heat peaks 1.5 to 3.2 times too large and shifted below $T_c$. We attribute this mainly to the low rank of a small RBM's effective couplings, which can capture the collective alignment of the ordered phase but not the local correlations of the disordered phase. The RNNs, trained by exact likelihood maximization, have a five to six times smaller energy error with fewer parameters and locate the specific heat peak correctly. They still overestimate its height by 16--23\%, and their largest errors occur where a model loses the correlation with the spin one row above, 16 steps back in its reading order.
+
+The trade-off is between cost and fidelity: RBMs are cheaper to train and, at small widths, to sample, while RNNs cost more but are much more faithful. Two extensions follow directly from these results: a two-dimensional recurrent architecture~\cite{hibat2020}, which gives each spin direct access to its neighbour above and should remove the RNN's main failure mode, and several training runs per temperature, to measure the run-to-run variance that a single model per temperature cannot reveal.
+
+% References start on their own page (page 9)
+\clearpage
+
+{
+\small
+\begin{thebibliography}{11}
+
+\bibitem{cho2014}
+Cho, K., van Merri\"{e}nboer, B., Gulcehre, C., Bahdanau, D., Bougares, F., Schwenk, H., \& Bengio, Y. (2014). Learning phrase representations using RNN encoder--decoder for statistical machine translation. Proceedings of the 2014 Conference on Empirical Methods in Natural Language Processing (EMNLP), 1724--1734.
+
+\bibitem{hassabis2024}
+Hassabis, D. (2024). Nobel Lecture in Chemistry. Stockholm, December 2024.
+
+\bibitem{hibat2020}
+Hibat-Allah, M., Ganahl, M., Hayward, L. E., Melko, R. G., \& Carrasquilla, J. (2020). Recurrent neural network wave functions. Physical Review Research, 2(2), 023358.
+
+\bibitem{hinton2002}
+Hinton, G. E. (2002). Training products of experts by minimizing contrastive divergence. Neural Computation, 14(8), 1771--1800. https://doi.org/10.1162/089976602760128018
+
+\bibitem{hinton2006}
+Hinton, G. E., Osindero, S., \& Teh, Y. W. (2006). A fast learning algorithm for deep belief nets. Neural Computation, 18(7), 1527--1554. https://doi.org/10.1162/neco.2006.18.7.1527
+
+\bibitem{hochreiter1997}
+Hochreiter, S., \& Schmidhuber, J. (1997). Long short-term memory. Neural Computation, 9(8), 1735--1780.
+
+\bibitem{jaynes1957}
+Jaynes, E. T. (1957). Information theory and statistical mechanics. Physical Review, 106(4), 620.
+
+\bibitem{metropolis1953}
+Metropolis, N., Rosenbluth, A. W., Rosenbluth, M. N., Teller, A. H., \& Teller, E. (1953). Equation of state calculations by fast computing machines. The Journal of Chemical Physics, 21(6), 1087--1092.
+
+\bibitem{onsager1944}
+Onsager, L. (1944). Crystal statistics. I. A two-dimensional model with an order-disorder transition. Physical Review, 65(3--4), 117.
+
+\bibitem{smolensky1986}
+Smolensky, P. (1986). Information processing in dynamical systems: Foundations of harmony theory. Parallel Distributed Processing, 1, 194--281.
+
+\bibitem{torlai2016}
+Torlai, G., \& Melko, R. G. (2016). Learning thermodynamics with Boltzmann machines. Physical Review B, 94(16), 165134.
+
+\end{thebibliography}
+}
+
+\end{document}
